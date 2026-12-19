@@ -72,6 +72,56 @@ function _moduleFromFdName(fdname) {
 }
 
 /**
+ * EngineerID the journal writes for modules bought pre-engineered
+ */
+const PRE_ENGINEERED_ENGINEER_ID = 399999;
+
+/**
+ * BlueprintIDs used only by pre-engineered modules. Some exporters (e.g. EDDiscovery)
+ * drop EngineerID but keep BlueprintID.
+ * 128998592: V1 (SCO) Frame Shift Drive, FSD_LongRange
+ */
+const PRE_ENGINEERED_BLUEPRINT_IDS = [128998592];
+
+/**
+ * Whether the journal marks a module as bought pre-engineered
+ * @param {Object} engineering the Engineering block of the journal module
+ * @return {boolean} true if the module is pre-engineered
+ */
+function _isPreEngineered(engineering) {
+  return !!engineering && (engineering.EngineerID === PRE_ENGINEERED_ENGINEER_ID ||
+    PRE_ENGINEERED_BLUEPRINT_IDS.indexOf(engineering.BlueprintID) !== -1);
+}
+
+/**
+ * Obtain the pre-engineered variant of a module, if the journal marks it as one.
+ * Pre-engineered modules (e.g. V1 Frame Shift Drives) share their FD Name with the
+ * ordinary module, so they can only be told apart by their engineering.
+ * @param {string} fdname the FD Name of the module
+ * @param {Object} engineering the Engineering block of the journal module
+ * @return {Module} the pre-engineered module, or null
+ */
+function _preEngineeredModuleFromFdName(fdname, engineering) {
+  if (!fdname || !_isPreEngineered(engineering) || !engineering.BlueprintName) return null;
+  fdname = fdname.toLowerCase();
+  const blueprint = engineering.BlueprintName.toLowerCase();
+  for (const category of [Modules.standard, Modules.hardpoints, Modules.internal]) {
+    for (const grp in category) {
+      if (category.hasOwnProperty(grp)) {
+        for (const mod of category[grp]) {
+          if (mod.preEngineered && mod.preEngineered.blueprints &&
+              mod.symbol && mod.symbol.toLowerCase() === fdname &&
+              String(mod.preEngineered.blueprints).toLowerCase().split(',').map(s => s.trim()).indexOf(blueprint) !== -1) {
+            return new Module({ template: mod });
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Find the pre-engineered Expanded Capacity Cargo Rack for a given class
  * @param {Number} clss The class of the cargo rack (5 or 6)
  * @return {Module} The pre-engineered module, or null
@@ -166,7 +216,10 @@ export function shipFromLoadoutJSON(json) {
         if (module.Engineering) _addModifications(thrusters, module.Engineering.Modifiers, module.Engineering.Quality, module.Engineering.BlueprintName, module.Engineering.Level, module.Engineering.ExperimentalEffect);
         break;
       case 'frameshiftdrive':
-        let frameshiftdrive = _moduleFromFdName(module.Item);
+        // V1 (pre-engineered) drives share their FD Name with the ordinary drive
+        let frameshiftdrive = _preEngineeredModuleFromFdName(module.Item, module.Engineering);
+        const fsdPreEngineered = !!frameshiftdrive;
+        if (!fsdPreEngineered) frameshiftdrive = _moduleFromFdName(module.Item);
         // Check the frameshiftdrive returned is valid
         if (!_isValidImportedModule(frameshiftdrive, 'frameshiftdrive'))
         {
@@ -176,7 +229,13 @@ export function shipFromLoadoutJSON(json) {
         ship.use(ship.standard[2], frameshiftdrive, true);
         ship.standard[2].enabled = module.On;
         ship.standard[2].priority = module.Priority;
-        if (module.Engineering)  _addModifications(frameshiftdrive, module.Engineering.Modifiers, module.Engineering.Quality, module.Engineering.BlueprintName, module.Engineering.Level, module.Engineering.ExperimentalEffect);
+        if (fsdPreEngineered) {
+          // use() has applied the pre-engineered blueprints; only an experimental effect can be added on top
+          const special = module.Engineering.ExperimentalEffect && Modifications.specials[module.Engineering.ExperimentalEffect];
+          if (special) ship.setModuleSpecial(frameshiftdrive, special);
+        } else if (module.Engineering) {
+          _addModifications(frameshiftdrive, module.Engineering.Modifiers, module.Engineering.Quality, module.Engineering.BlueprintName, module.Engineering.Level, module.Engineering.ExperimentalEffect);
+        }
         break;
       case 'lifesupport':
         let lifesupport = _moduleFromFdName(module.Item);
